@@ -33,9 +33,21 @@ app.use("/api/leave-types", checkAuth, loadEmployee, leavetypeRoutes);
 
 app.use("/docs", swaggerUi.serve, swaggerUi.setup(swaggerSpec));
 
-// Start server
-const PORT = process.env.PORT || 4002;
+// // Start server
+// const PORT = process.env.PORT || 4002;
 
-app.listen(PORT, () => {
-  console.log(`Server running at http://localhost:${PORT}`);
-});
+// app.listen(PORT, () => {
+//   console.log(`Server running at http://localhost:${PORT}`);
+// });
+
+
+// Export the app for Vercel
+export default app;
+
+// Only listen when running locally
+if (process.env.VERCEL !== "1") {
+  const PORT = process.env.PORT || 4002;
+  app.listen(PORT, () => {
+    console.log(`Server running at http://localhost:${PORT}`);
+  });
+}
