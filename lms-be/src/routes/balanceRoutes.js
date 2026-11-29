@@ -24,7 +24,6 @@ const router = express.Router();
 //     })
 // });
 
-
 router.get("/me", async (req, res) => {
     try {
         const year = req.query.year
@@ -33,7 +32,14 @@ router.get("/me", async (req, res) => {
 
         if (!Number.isInteger(year) || year < 2000) {
             return res.status(400).json({
-                message: "Invalid year"
+                status: "error",
+                statusCode: 400,
+                message: "Invalid year",
+                data: null,
+                errors: {
+                    code: "INVALID_YEAR"
+                },
+                timestamp: new Date().toISOString()
             });
         }
 
@@ -59,22 +65,34 @@ router.get("/me", async (req, res) => {
             days_remaining: balance.days_total - balance.days_used
         }));
 
-        res.json({
+        return res.status(200).json({
+            status: "success",
+            statusCode: 200,
             message: "Leave balances fetched successfully",
-            year,
-            balances: balancesWithRemainingDays,
-            leaveTypes
+            data: {
+                year,
+                balances: balancesWithRemainingDays,
+                leaveTypes
+            },
+            errors: null,
+            timestamp: new Date().toISOString()
         });
 
     } catch (error) {
         console.error("Error fetching my leave balances:", error);
 
-        res.status(500).json({
-            message: "Failed to fetch leave balances"
+        return res.status(500).json({
+            status: "error",
+            statusCode: 500,
+            message: "Failed to fetch leave balances",
+            data: null,
+            errors: {
+                code: "INTERNAL_SERVER_ERROR"
+            },
+            timestamp: new Date().toISOString()
         });
     }
 });
-
 
 
 /**
@@ -104,11 +122,19 @@ router.get("/me", async (req, res) => {
 //     })
 // });
 
+
 router.get("/:id", async (req, res) => {
     try {
         if (req.employee.role !== "ADMIN") {
             return res.status(403).json({
-                message: "Only Admin can view another employee's leave balances"
+                status: "error",
+                statusCode: 403,
+                message: "Only Admin can view another employee's leave balances",
+                data: null,
+                errors: {
+                    code: "FORBIDDEN"
+                },
+                timestamp: new Date().toISOString()
             });
         }
 
@@ -116,7 +142,14 @@ router.get("/:id", async (req, res) => {
 
         if (!Number.isInteger(employeeId) || employeeId <= 0) {
             return res.status(400).json({
-                message: "Invalid employee ID"
+                status: "error",
+                statusCode: 400,
+                message: "Invalid employee ID",
+                data: null,
+                errors: {
+                    code: "INVALID_EMPLOYEE_ID"
+                },
+                timestamp: new Date().toISOString()
             });
         }
 
@@ -126,7 +159,14 @@ router.get("/:id", async (req, res) => {
 
         if (!Number.isInteger(year) || year < 2000) {
             return res.status(400).json({
-                message: "Invalid year"
+                status: "error",
+                statusCode: 400,
+                message: "Invalid year",
+                data: null,
+                errors: {
+                    code: "INVALID_YEAR"
+                },
+                timestamp: new Date().toISOString()
             });
         }
 
@@ -145,22 +185,34 @@ router.get("/:id", async (req, res) => {
             days_remaining: balance.days_total - balance.days_used
         }));
 
-        res.json({
+        return res.status(200).json({
+            status: "success",
+            statusCode: 200,
             message: "Employee leave balances fetched successfully",
-            employee_id: employeeId,
-            year,
-            balances: balancesWithRemainingDays
+            data: {
+                employee_id: employeeId,
+                year,
+                balances: balancesWithRemainingDays
+            },
+            errors: null,
+            timestamp: new Date().toISOString()
         });
 
     } catch (error) {
         console.error("Error fetching employee leave balances:", error);
 
-        res.status(500).json({
-            message: "Failed to fetch employee leave balances"
+        return res.status(500).json({
+            status: "error",
+            statusCode: 500,
+            message: "Failed to fetch employee leave balances",
+            data: null,
+            errors: {
+                code: "INTERNAL_SERVER_ERROR"
+            },
+            timestamp: new Date().toISOString()
         });
     }
 });
-
 
 
 

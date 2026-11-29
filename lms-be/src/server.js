@@ -9,6 +9,9 @@ import swaggerUi from "swagger-ui-express";
 import swaggerSpec from "./swagger.js";
 import checkAuth from "./middleware/authMiddleware.js";
 import loadEmployee from "./middleware/loadEmployee.js";
+// import dotenv from "dotenv";
+
+// dotenv.config();
 
 const app = express();
 
@@ -31,7 +34,7 @@ app.use("/api/leave-types", checkAuth, loadEmployee, leavetypeRoutes);
 app.use("/docs", swaggerUi.serve, swaggerUi.setup(swaggerSpec));
 
 // Start server
-const PORT = 4000;
+const PORT = process.env.PORT || 4002;
 
 app.listen(PORT, () => {
   console.log(`Server running at http://localhost:${PORT}`);

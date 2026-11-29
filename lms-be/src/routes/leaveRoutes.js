@@ -3,15 +3,6 @@ import { prisma } from "../config/prisma.js";
 
 const router = express.Router();
 
-// router.get("/me",(req,res)=>{
-
-//     res.json({
-//         message:"Employee's leave requests successfully fetched!"
-//     })
-
-// });
-
-
 /**
  * @openapi
  * /api/leave-requests/me:
@@ -48,20 +39,32 @@ router.get("/me", async (req, res) => {
             }
         });
 
-        res.json({
+        return res.status(200).json({
+            status: "success",
+            statusCode: 200,
             message: "Leave requests fetched successfully!",
-            leaveRequests: leaveRequests
+            data: {
+                leaveRequests: leaveRequests
+            },
+            errors: null,
+            timestamp: new Date().toISOString()
         });
 
     } catch (error) {
         console.error("Error fetching leave requests:", error);
 
-        res.status(500).json({
-            message: "Failed to fetch leave requests"
+        return res.status(500).json({
+            status: "error",
+            statusCode: 500,
+            message: "Failed to fetch leave requests",
+            data: null,
+            errors: {
+                code: "INTERNAL_SERVER_ERROR"
+            },
+            timestamp: new Date().toISOString()
         });
     }
 });
-
 
 /**
  * @openapi
@@ -107,13 +110,21 @@ router.get("/me", async (req, res) => {
 // });
 
 
+
 router.post("/me", async (req, res) => {
     try {
         const { leave_id, start_date, end_date, reason } = req.body;
 
         if (!leave_id || !start_date || !end_date || !reason) {
             return res.status(400).json({
-                message: "Leave type, start date, end date and reason are required"
+                status: "error",
+                statusCode: 400,
+                message: "Leave type, start date, end date and reason are required",
+                data: null,
+                errors: {
+                    code: "MISSING_REQUIRED_FIELDS"
+                },
+                timestamp: new Date().toISOString()
             });
         }
 
@@ -121,40 +132,70 @@ router.post("/me", async (req, res) => {
 
         if (!Number.isInteger(leaveId) || leaveId <= 0) {
             return res.status(400).json({
-                message: "Invalid leave type ID"
+                status: "error",
+                statusCode: 400,
+                message: "Invalid leave type ID",
+                data: null,
+                errors: {
+                    code: "INVALID_LEAVE_TYPE_ID"
+                },
+                timestamp: new Date().toISOString()
             });
         }
 
-        // Validate date format and convert to Date objects
+        // Validate date format
         const datePattern = /^\d{4}-\d{2}-\d{2}$/;
 
         if (!datePattern.test(start_date) || !datePattern.test(end_date)) {
             return res.status(400).json({
-                message: "Dates must be in YYYY-MM-DD format"
+                status: "error",
+                statusCode: 400,
+                message: "Dates must be in YYYY-MM-DD format",
+                data: null,
+                errors: {
+                    code: "INVALID_DATE_FORMAT"
+                },
+                timestamp: new Date().toISOString()
             });
         }
 
         const startDate = new Date(`${start_date}T00:00:00.000Z`);
         const endDate = new Date(`${end_date}T00:00:00.000Z`);
 
+        // Check that dates are valid calendar dates
         if (
             Number.isNaN(startDate.getTime()) ||
-            Number.isNaN(endDate.getTime())
+            Number.isNaN(endDate.getTime()) ||
+            startDate.toISOString().slice(0, 10) !== start_date ||
+            endDate.toISOString().slice(0, 10) !== end_date
         ) {
             return res.status(400).json({
-                message: "Invalid date"
+                status: "error",
+                statusCode: 400,
+                message: "Invalid date",
+                data: null,
+                errors: {
+                    code: "INVALID_DATE"
+                },
+                timestamp: new Date().toISOString()
             });
         }
 
         if (startDate > endDate) {
             return res.status(400).json({
-                message: "Start date cannot be after end date"
+                status: "error",
+                statusCode: 400,
+                message: "Start date cannot be after end date",
+                data: null,
+                errors: {
+                    code: "INVALID_DATE_RANGE"
+                },
+                timestamp: new Date().toISOString()
             });
         }
 
         // Calculate working days, excluding Saturday and Sunday
         let totalDays = 0;
-
         const currentDate = new Date(startDate);
 
         while (currentDate <= endDate) {
@@ -169,7 +210,14 @@ router.post("/me", async (req, res) => {
 
         if (totalDays === 0) {
             return res.status(400).json({
-                message: "The selected date range contains no working days"
+                status: "error",
+                statusCode: 400,
+                message: "The selected date range contains no working days",
+                data: null,
+                errors: {
+                    code: "NO_WORKING_DAYS"
+                },
+                timestamp: new Date().toISOString()
             });
         }
 
@@ -182,7 +230,14 @@ router.post("/me", async (req, res) => {
 
         if (!leaveType) {
             return res.status(404).json({
-                message: "Leave type not found"
+                status: "error",
+                statusCode: 404,
+                message: "Leave type not found",
+                data: null,
+                errors: {
+                    code: "LEAVE_TYPE_NOT_FOUND"
+                },
+                timestamp: new Date().toISOString()
             });
         }
 
@@ -202,16 +257,29 @@ router.post("/me", async (req, res) => {
             }
         });
 
-        res.status(201).json({
+        return res.status(201).json({
+            status: "success",
+            statusCode: 201,
             message: "Leave request submitted successfully",
-            leaveRequest
+            data: {
+                leaveRequest
+            },
+            errors: null,
+            timestamp: new Date().toISOString()
         });
 
     } catch (error) {
         console.error("Error creating leave request:", error);
 
-        res.status(500).json({
-            message: "Failed to submit leave request"
+        return res.status(500).json({
+            status: "error",
+            statusCode: 500,
+            message: "Failed to submit leave request",
+            data: null,
+            errors: {
+                code: "INTERNAL_SERVER_ERROR"
+            },
+            timestamp: new Date().toISOString()
         });
     }
 });
@@ -242,7 +310,14 @@ router.get("/", async (req, res) => {
     try {
         if (req.employee.role !== "ADMIN") {
             return res.status(403).json({
-                message: "Only Admin can view all leave requests"
+                status: "error",
+                statusCode: 403,
+                message: "Only Admin can view all leave requests",
+                data: null,
+                errors: {
+                    code: "FORBIDDEN"
+                },
+                timestamp: new Date().toISOString()
             });
         }
 
@@ -250,7 +325,14 @@ router.get("/", async (req, res) => {
 
         if (status && !validStatuses.includes(status)) {
             return res.status(400).json({
-                message: "Invalid leave request status"
+                status: "error",
+                statusCode: 400,
+                message: "Invalid leave request status",
+                data: null,
+                errors: {
+                    code: "INVALID_LEAVE_REQUEST_STATUS"
+                },
+                timestamp: new Date().toISOString()
             });
         }
 
@@ -265,20 +347,32 @@ router.get("/", async (req, res) => {
             }
         });
 
-        res.json({
+        return res.status(200).json({
+            status: "success",
+            statusCode: 200,
             message: "All leave requests fetched successfully",
-            leaveRequests
+            data: {
+                leaveRequests
+            },
+            errors: null,
+            timestamp: new Date().toISOString()
         });
 
     } catch (error) {
         console.error("Error fetching all leave requests:", error);
 
-        res.status(500).json({
-            message: "Failed to fetch leave requests"
+        return res.status(500).json({
+            status: "error",
+            statusCode: 500,
+            message: "Failed to fetch leave requests",
+            data: null,
+            errors: {
+                code: "INTERNAL_SERVER_ERROR"
+            },
+            timestamp: new Date().toISOString()
         });
     }
 });
-
 
 
 /**
@@ -312,15 +406,24 @@ router.get("/:id", async (req, res) => {
     try {
         const id = Number(req.params.id);
 
+        // Validate leave request ID
         if (!Number.isInteger(id) || id <= 0) {
             return res.status(400).json({
-                message: "Invalid leave request ID"
+                status: "error",
+                statusCode: 400,
+                message: "Invalid leave request ID",
+                data: null,
+                errors: {
+                    code: "INVALID_LEAVE_REQUEST_ID"
+                },
+                timestamp: new Date().toISOString()
             });
         }
 
-        const leaveRequest = await prisma.leaveRequest.findMany({
+        // Fetch the specific leave request
+        const leaveRequest = await prisma.leaveRequest.findUnique({
             where: {
-                emp_id: req.employee.id
+                id: id
             },
             include: {
                 leaveType: true,
@@ -328,9 +431,17 @@ router.get("/:id", async (req, res) => {
             }
         });
 
+        // Check whether the leave request exists
         if (!leaveRequest) {
             return res.status(404).json({
-                message: "Leave request not found"
+                status: "error",
+                statusCode: 404,
+                message: "Leave request not found",
+                data: null,
+                errors: {
+                    code: "LEAVE_REQUEST_NOT_FOUND"
+                },
+                timestamp: new Date().toISOString()
             });
         }
 
@@ -340,24 +451,43 @@ router.get("/:id", async (req, res) => {
             leaveRequest.emp_id !== req.employee.id
         ) {
             return res.status(403).json({
-                message: "You cannot view another employee's leave request"
+                status: "error",
+                statusCode: 403,
+                message: "You cannot view another employee's leave request",
+                data: null,
+                errors: {
+                    code: "FORBIDDEN"
+                },
+                timestamp: new Date().toISOString()
             });
         }
 
-        res.json({
+        return res.status(200).json({
+            status: "success",
+            statusCode: 200,
             message: "Leave request fetched successfully",
-            leaveRequest
+            data: {
+                leaveRequest
+            },
+            errors: null,
+            timestamp: new Date().toISOString()
         });
 
     } catch (error) {
         console.error("Error fetching leave request:", error);
 
-        res.status(500).json({
-            message: "Failed to fetch leave request"
+        return res.status(500).json({
+            status: "error",
+            statusCode: 500,
+            message: "Failed to fetch leave request",
+            data: null,
+            errors: {
+                code: "INTERNAL_SERVER_ERROR"
+            },
+            timestamp: new Date().toISOString()
         });
     }
 });
-
 
 
 
@@ -420,14 +550,28 @@ router.patch("/:id/status", async (req, res) => {
         // 1. Validate leave request ID
         if (!Number.isInteger(id) || id <= 0) {
             return res.status(400).json({
-                message: "Invalid leave request ID"
+                status: "error",
+                statusCode: 400,
+                message: "Invalid leave request ID",
+                data: null,
+                errors: {
+                    code: "INVALID_LEAVE_REQUEST_ID"
+                },
+                timestamp: new Date().toISOString()
             });
         }
 
         // 2. Check whether the logged-in user is an admin
         if (!req.employee || req.employee.role !== "ADMIN") {
             return res.status(403).json({
-                message: "Only admins can update leave request status"
+                status: "error",
+                statusCode: 403,
+                message: "Only admins can update leave request status",
+                data: null,
+                errors: {
+                    code: "FORBIDDEN"
+                },
+                timestamp: new Date().toISOString()
             });
         }
 
@@ -437,7 +581,14 @@ router.patch("/:id/status", async (req, res) => {
         // 4. Validate status
         if (!["APPROVED", "REJECTED"].includes(status)) {
             return res.status(400).json({
-                message: "Status must be APPROVED or REJECTED"
+                status: "error",
+                statusCode: 400,
+                message: "Status must be APPROVED or REJECTED",
+                data: null,
+                errors: {
+                    code: "INVALID_STATUS"
+                },
+                timestamp: new Date().toISOString()
             });
         }
 
@@ -450,14 +601,28 @@ router.patch("/:id/status", async (req, res) => {
 
         if (!existingRequest) {
             return res.status(404).json({
-                message: "Leave request not found"
+                status: "error",
+                statusCode: 404,
+                message: "Leave request not found",
+                data: null,
+                errors: {
+                    code: "LEAVE_REQUEST_NOT_FOUND"
+                },
+                timestamp: new Date().toISOString()
             });
         }
 
         // 6. Only pending requests can be updated
         if (existingRequest.status !== "PENDING") {
             return res.status(400).json({
-                message: "Only pending leave requests can be updated"
+                status: "error",
+                statusCode: 400,
+                message: "Only pending leave requests can be updated",
+                data: null,
+                errors: {
+                    code: "REQUEST_NOT_PENDING"
+                },
+                timestamp: new Date().toISOString()
             });
         }
 
@@ -480,19 +645,31 @@ router.patch("/:id/status", async (req, res) => {
 
         // 8. Send updated request to frontend
         return res.status(200).json({
+            status: "success",
+            statusCode: 200,
             message: "Leave request status updated successfully",
-            leaveRequest: updatedRequest
+            data: {
+                leaveRequest: updatedRequest
+            },
+            errors: null,
+            timestamp: new Date().toISOString()
         });
 
     } catch (error) {
         console.error("Error updating leave request status:", error);
 
         return res.status(500).json({
-            message: "Failed to update leave request status"
+            status: "error",
+            statusCode: 500,
+            message: "Failed to update leave request status",
+            data: null,
+            errors: {
+                code: "INTERNAL_SERVER_ERROR"
+            },
+            timestamp: new Date().toISOString()
         });
     }
 });
-
 
 
 

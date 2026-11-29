@@ -48,13 +48,13 @@ function App() {
         const data = await response.json();
 
         // Supports either { employee: {...} } or a direct profile response
-        const profile = data.employee ?? data.user ?? data;
+        // const profile = data.employee ?? data.user ?? data;
 
        
 
 console.log("Backend profile response:", data);
 
-
+const profile = data.data.employee;
 
 console.log("Logged-in employee role:", profile.role);
 console.log("Logged-in employee:", profile.email);
