@@ -5,6 +5,10 @@ import { PrismaClient } from "../generated/prisma/client.ts";
 
 // Read the database URL from .env
 const databaseUrl = new URL(process.env.DATABASE_URL);
+console.log("TiDB host:", databaseUrl.hostname);
+console.log("TiDB port:", databaseUrl.port);
+console.log("TiDB database:", databaseUrl.pathname);
+console.log("TiDB username prefix present:", databaseUrl.username.includes("."));
 
 // Configure the MySQL connection
 const adapter = new PrismaMariaDb({
