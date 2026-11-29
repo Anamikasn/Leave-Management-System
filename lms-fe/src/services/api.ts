@@ -4,6 +4,8 @@ export const API_BASE_URL =
         ""
     );
 
+console.log("DEPLOYED API URL:", API_BASE_URL);    
+
 type ApiOptions = {
     method?: string;
     headers?: Record<string, string>;
