@@ -5,6 +5,7 @@ import "./App.css";
 import LoginForm from "./components/loginform";
 import UserDashboard from "./pages/userdashboard";
 import AdminDashboard from "./pages/admindashboard";
+import { API_BASE_URL } from "./services/api";
 
 function App() {
   const {
@@ -32,14 +33,23 @@ function App() {
 
         const token = await getAccessTokenSilently();
 
+        // const response = await fetch(
+        //   "http://localhost:4000/api/users/me",
+        //   {
+        //     headers: {
+        //       Authorization: `Bearer ${token}`
+        //     }
+        //   }
+        // );
+
         const response = await fetch(
-          "http://localhost:4000/api/users/me",
-          {
-            headers: {
-              Authorization: `Bearer ${token}`
-            }
-          }
-        );
+  `${API_BASE_URL}/api/users/me`,
+  {
+    headers: {
+      Authorization: `Bearer ${token}`
+    }
+  }
+);
 
         if (!response.ok) {
           throw new Error("Unable to fetch employee profile");
