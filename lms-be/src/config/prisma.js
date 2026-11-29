@@ -16,6 +16,7 @@ const adapter = new PrismaMariaDb({
   database: databaseUrl.pathname.slice(1),
   connectionLimit: 5,
   allowPublicKeyRetrieval: true,
+  ssl: true
 });
 
 // Create Prisma Client

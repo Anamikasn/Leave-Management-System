@@ -41,13 +41,20 @@ app.use("/docs", swaggerUi.serve, swaggerUi.setup(swaggerSpec));
 // });
 
 
+// Start server locally or on the hosting platform
+const PORT = process.env.PORT || 4000;
+
+app.listen(PORT, "0.0.0.0", () => {
+  console.log(`Server running on port ${PORT}`);
+});
+
 // Export the app for Vercel
 export default app;
 
-// Only listen when running locally
-if (process.env.VERCEL !== "1") {
-  const PORT = process.env.PORT || 4002;
-  app.listen(PORT, () => {
-    console.log(`Server running at http://localhost:${PORT}`);
-  });
-}
+// // Only listen when running locally
+// if (process.env.VERCEL !== "1") {
+//   const PORT = process.env.PORT || 4002;
+//   app.listen(PORT, () => {
+//     console.log(`Server running at http://localhost:${PORT}`);
+//   });
+// }
