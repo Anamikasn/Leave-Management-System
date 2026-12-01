@@ -7,6 +7,10 @@ import UserDashboard from "./pages/userdashboard";
 import AdminDashboard from "./pages/admindashboard";
 import { API_BASE_URL } from "./services/api";
 
+type EmployeeProfile = {
+  role: "SUPERADMIN" | "SECONDARY_ADMIN" | "ADMIN" | "EMPLOYEE";
+};
+
 function App() {
   const {
     isAuthenticated,
@@ -15,7 +19,7 @@ function App() {
     logout
   } = useAuth0();
 
-  const [employee, setEmployee] = useState(null);
+  const [employee, setEmployee] = useState<EmployeeProfile | null>(null);
   const [profileLoading, setProfileLoading] = useState(true);
   const [error, setError] = useState("");
 
@@ -64,19 +68,20 @@ function App() {
 
 console.log("Backend profile response:", data);
 
-const profile = data.data.employee;
+const profile = data.data?.employee;
+
+if (!profile || !["SUPERADMIN", "SECONDARY_ADMIN", "ADMIN", "EMPLOYEE"].includes(profile.role)) {
+  throw new Error("Employee role was not returned by the backend");
+}
 
 console.log("Logged-in employee role:", profile.role);
 console.log("Logged-in employee:", profile.email);
-
-        if (!profile.role) {
-          throw new Error("Employee role was not returned by the backend");
-        }
-
-        setEmployee(profile);
+setEmployee(profile);
       } catch (err) {
         console.error("Error fetching employee profile:", err);
-        setError(err.message);
+        setError(
+          err instanceof Error ? err.message : "Unable to fetch employee profile"
+        );
       } finally {
         setProfileLoading(false);
       }
@@ -112,7 +117,7 @@ console.log("Logged-in employee:", profile.email);
     );
   }
 
-  if (employee?.role === "ADMIN") {
+  if (employee && ["SUPERADMIN", "SECONDARY_ADMIN", "ADMIN"].includes(employee.role)) {
     return <AdminDashboard />;
   }
 

@@ -1,5 +1,6 @@
 import express from "express";
 import { prisma } from "../config/prisma.js";
+import { initializeLeaveBalances } from "../utils/leaveBalance.js";
 
 const router = express.Router();
 
@@ -241,20 +242,99 @@ router.post("/me", async (req, res) => {
             });
         }
 
-        // Create the leave request
-        const leaveRequest = await prisma.leaveRequest.create({
-            data: {
-                emp_id: req.employee.id,
-                leave_id: leaveId,
-                total_days: totalDays,
-                start_date: startDate,
-                end_date: endDate,
-                reason,
-                status: "PENDING"
-            },
-            include: {
-                leaveType: true
+        const year = startDate.getUTCFullYear();
+
+        await prisma.$transaction((tx) =>
+            initializeLeaveBalances(tx, {
+                employeeIds: [req.employee.id],
+                leaveTypeIds: [leaveId],
+                year
+            })
+        );
+
+        const leaveRequest = await prisma.$transaction(async (tx) => {
+            const balanceLock = await tx.leaveBalance.updateMany({
+                where: {
+                    emp_id_leave_id_year: {
+                        emp_id: req.employee.id,
+                        leave_id: leaveId,
+                        year
+                    }
+                },
+                data: {
+                    days_total: { increment: 0 }
+                }
+            });
+
+            if (balanceLock.count !== 1) {
+                throw Object.assign(new Error("No leave balance found for this leave type and year"), {
+                    statusCode: 400,
+                    code: "NO_LEAVE_BALANCE"
+                });
             }
+
+            const balance = await tx.leaveBalance.findUnique({
+                where: {
+                    emp_id_leave_id_year: {
+                        emp_id: req.employee.id,
+                        leave_id: leaveId,
+                        year
+                    }
+                }
+            });
+
+            if (!balance) {
+                throw Object.assign(new Error("No leave balance found for this leave type and year"), {
+                    statusCode: 400,
+                    code: "NO_LEAVE_BALANCE"
+                });
+            }
+
+            const pendingRequests = await tx.leaveRequest.aggregate({
+                where: {
+                    emp_id: req.employee.id,
+                    leave_id: leaveId,
+                    status: "PENDING",
+                    start_date: {
+                        gte: new Date(`${year}-01-01T00:00:00.000Z`),
+                        lt: new Date(`${year + 1}-01-01T00:00:00.000Z`)
+                    }
+                },
+                _sum: {
+                    total_days: true
+                }
+            });
+
+            const pendingDays = pendingRequests._sum.total_days || 0;
+            const remainingDays = balance.days_total - balance.days_used - pendingDays;
+
+            if (totalDays > remainingDays) {
+                throw Object.assign(
+                    new Error(
+                        `You have only ${remainingDays} ${leaveType.leave_name} days remaining. You cannot apply for ${totalDays} days.`
+                    ),
+                    {
+                        statusCode: 400,
+                        code: "INSUFFICIENT_LEAVE_BALANCE",
+                        remainingDays
+                    }
+                );
+            }
+
+            return tx.leaveRequest.create({
+                data: {
+                    emp_id: req.employee.id,
+                    leave_id: leaveId,
+                    total_days: totalDays,
+                    start_date: startDate,
+                    end_date: endDate,
+                    reason,
+                    status: "PENDING"
+                },
+                include: {
+                    leaveType: true
+                }
+            });
         });
 
         return res.status(201).json({
@@ -270,6 +350,20 @@ router.post("/me", async (req, res) => {
 
     } catch (error) {
         console.error("Error creating leave request:", error);
+
+        if (error.statusCode === 400) {
+            return res.status(400).json({
+                status: "error",
+                statusCode: 400,
+                message: error.message,
+                data: null,
+                errors: {
+                    code: error.code,
+                    remaining_days: error.remainingDays
+                },
+                timestamp: new Date().toISOString()
+            });
+        }
 
         return res.status(500).json({
             status: "error",
@@ -308,7 +402,7 @@ router.post("/me", async (req, res) => {
 
 router.get("/", async (req, res) => {
     try {
-        if (req.employee.role !== "ADMIN") {
+        if (!["SUPERADMIN", "SECONDARY_ADMIN", "ADMIN"].includes(req.employee.role?.toUpperCase())) {
             return res.status(403).json({
                 status: "error",
                 statusCode: 403,
@@ -447,7 +541,7 @@ router.get("/:id", async (req, res) => {
 
         // Employees can only view their own requests
         if (
-            req.employee.role !== "ADMIN" &&
+            !["SUPERADMIN", "SECONDARY_ADMIN", "ADMIN"].includes(req.employee.role?.toUpperCase()) &&
             leaveRequest.emp_id !== req.employee.id
         ) {
             return res.status(403).json({
@@ -546,8 +640,6 @@ router.get("/:id", async (req, res) => {
 router.patch("/:id/status", async (req, res) => {
     try {
         const id = Number(req.params.id);
-
-        // 1. Validate leave request ID
         if (!Number.isInteger(id) || id <= 0) {
             return res.status(400).json({
                 status: "error",
@@ -561,87 +653,237 @@ router.patch("/:id/status", async (req, res) => {
             });
         }
 
-        // 2. Check whether the logged-in user is an admin
-        if (!req.employee || req.employee.role !== "ADMIN") {
+        const adminRoles = new Set(["SUPERADMIN", "SECONDARY_ADMIN", "ADMIN"]);
+        if (!req.employee || !adminRoles.has(req.employee.role?.toUpperCase())) {
             return res.status(403).json({
                 status: "error",
                 statusCode: 403,
-                message: "Only admins can update leave request status",
+                message: "Only administrators can update leave request status",
                 data: null,
-                errors: {
-                    code: "FORBIDDEN"
-                },
+                errors: { code: "FORBIDDEN" },
                 timestamp: new Date().toISOString()
             });
         }
 
-        // 3. Get status and comments from frontend
-        const { status, comments } = req.body;
+        const { status: rawStatus, comments: rawComments } = req.body ?? {};
+        const status =
+            typeof rawStatus === "string" ? rawStatus.toUpperCase() : "";
+        const comments =
+            typeof rawComments === "string" ? rawComments.trim() : rawComments;
 
-        // 4. Validate status
         if (!["APPROVED", "REJECTED"].includes(status)) {
             return res.status(400).json({
                 status: "error",
                 statusCode: 400,
                 message: "Status must be APPROVED or REJECTED",
                 data: null,
-                errors: {
-                    code: "INVALID_STATUS"
-                },
+                errors: { code: "INVALID_STATUS" },
                 timestamp: new Date().toISOString()
             });
         }
 
-        // 5. Find the leave request in database
-        const existingRequest = await prisma.leaveRequest.findUnique({
-            where: {
-                id: id
-            }
-        });
-
-        if (!existingRequest) {
-            return res.status(404).json({
-                status: "error",
-                statusCode: 404,
-                message: "Leave request not found",
-                data: null,
-                errors: {
-                    code: "LEAVE_REQUEST_NOT_FOUND"
-                },
-                timestamp: new Date().toISOString()
-            });
-        }
-
-        // 6. Only pending requests can be updated
-        if (existingRequest.status !== "PENDING") {
+        if (
+            (rawComments !== undefined && rawComments !== null && typeof rawComments !== "string") ||
+            (status === "REJECTED" && !comments)
+        ) {
+            const rejectionReasonRequired = status === "REJECTED" && !comments;
             return res.status(400).json({
                 status: "error",
                 statusCode: 400,
-                message: "Only pending leave requests can be updated",
+                message: rejectionReasonRequired
+                    ? "A rejection reason is required"
+                    : "Comments must be a string",
                 data: null,
                 errors: {
-                    code: "REQUEST_NOT_PENDING"
+                    code: rejectionReasonRequired
+                        ? "REJECTION_REASON_REQUIRED"
+                        : "INVALID_COMMENTS"
                 },
                 timestamp: new Date().toISOString()
             });
         }
 
-        // 7. Update the leave request in database
-        const updatedRequest = await prisma.leaveRequest.update({
-            where: {
-                id: id
-            },
-            data: {
-                status: status,
-                manager_id: req.employee.id,
-                actionDate: new Date(),
-                comments: comments || null
-            },
-            include: {
-                employee: true,
-                leaveType: true
+        const updatedRequest = await prisma.$transaction(async (tx) => {
+            const existingRequest = await tx.leaveRequest.findUnique({
+                where: { id },
+                include: {
+                    employee: true,
+                    leaveType: true
+                }
+            });
+
+            if (!existingRequest) {
+                throw Object.assign(new Error("Leave request not found"), {
+                    statusCode: 404,
+                    code: "LEAVE_REQUEST_NOT_FOUND"
+                });
             }
-        });
+
+            if (!["PENDING", "APPROVED", "REJECTED"].includes(existingRequest.status)) {
+                throw Object.assign(
+                    new Error(`A ${existingRequest.status.toLowerCase()} leave request cannot be changed`),
+                    {
+                        statusCode: 409,
+                        code: "INVALID_STATUS_TRANSITION"
+                    }
+                );
+            }
+
+            const requestDays = existingRequest.total_days;
+            if (!Number.isInteger(requestDays) || requestDays <= 0) {
+                throw Object.assign(
+                    new Error("The leave request has an invalid number of days"),
+                    {
+                        statusCode: 400,
+                        code: "INVALID_REQUESTED_DAYS"
+                    }
+                );
+            }
+
+            const year = existingRequest.start_date.getUTCFullYear();
+            const balanceKey = {
+                emp_id_leave_id_year: {
+                    emp_id: existingRequest.emp_id,
+                    leave_id: existingRequest.leave_id,
+                    year
+                }
+            };
+
+            if (status === "APPROVED" && existingRequest.status !== "APPROVED") {
+                const balance = await tx.leaveBalance.findUnique({
+                    where: balanceKey
+                });
+
+                if (!balance) {
+                    throw Object.assign(
+                        new Error(`No leave balance exists for this employee and leave type in ${year}`),
+                        {
+                            statusCode: 404,
+                            code: "NO_LEAVE_BALANCE"
+                        }
+                    );
+                }
+
+                const availableDays = balance.days_total - balance.days_used;
+                if (availableDays < requestDays) {
+                    throw Object.assign(
+                        new Error(
+                            `Cannot approve this request: ${requestDays} days requested, ${availableDays} days available.`
+                        ),
+                        {
+                            statusCode: 409,
+                            code: "INSUFFICIENT_LEAVE_BALANCE",
+                            requestedDays: requestDays,
+                            availableDays
+                        }
+                    );
+                }
+
+                const deduction = await tx.leaveBalance.updateMany({
+                    where: {
+                        id: balance.id,
+                        days_total: balance.days_total,
+                        days_used: { lte: balance.days_total - requestDays }
+                    },
+                    data: {
+                        days_used: { increment: requestDays }
+                    }
+                });
+
+                if (deduction.count !== 1) {
+                    const latestBalance = await tx.leaveBalance.findUnique({
+                        where: { id: balance.id }
+                    });
+                    const latestAvailableDays = latestBalance
+                        ? latestBalance.days_total - latestBalance.days_used
+                        : 0;
+                    throw Object.assign(
+                        new Error(
+                            `Cannot approve this request: ${requestDays} days requested, ${latestAvailableDays} days available.`
+                        ),
+                        {
+                            statusCode: latestBalance ? 409 : 404,
+                            code: latestBalance
+                                ? "INSUFFICIENT_LEAVE_BALANCE"
+                                : "NO_LEAVE_BALANCE",
+                            requestedDays: requestDays,
+                            availableDays: latestAvailableDays
+                        }
+                    );
+                }
+            } else if (
+                status === "REJECTED" &&
+                existingRequest.status === "APPROVED"
+            ) {
+                const balance = await tx.leaveBalance.findUnique({
+                    where: balanceKey
+                });
+
+                if (!balance) {
+                    throw Object.assign(
+                        new Error(`No leave balance exists for this employee and leave type in ${year}`),
+                        {
+                            statusCode: 404,
+                            code: "NO_LEAVE_BALANCE"
+                        }
+                    );
+                }
+
+                const restoration = await tx.leaveBalance.updateMany({
+                    where: {
+                        id: balance.id,
+                        days_total: balance.days_total,
+                        days_used: { gte: requestDays }
+                    },
+                    data: {
+                        days_used: { decrement: requestDays }
+                    }
+                });
+
+                if (restoration.count !== 1) {
+                    throw Object.assign(
+                        new Error("The leave balance cannot be restored because its used-day total is inconsistent"),
+                        {
+                            statusCode: 409,
+                            code: "LEAVE_BALANCE_CONFLICT"
+                        }
+                    );
+                }
+            }
+
+            const statusUpdate = await tx.leaveRequest.updateMany({
+                where: {
+                    id,
+                    status: existingRequest.status
+                },
+                data: {
+                    status,
+                    manager_id: req.employee.id,
+                    actionDate: new Date(),
+                    comments: comments === undefined
+                        ? existingRequest.comments
+                        : comments || null
+                }
+            });
+
+            if (statusUpdate.count !== 1) {
+                throw Object.assign(
+                    new Error("The leave request changed while being updated; refresh and try again"),
+                    {
+                        statusCode: 409,
+                        code: "LEAVE_REQUEST_STATUS_CONFLICT"
+                    }
+                );
+            }
+
+            return tx.leaveRequest.findUnique({
+                where: { id },
+                include: {
+                    employee: true,
+                    leaveType: true
+                }
+            });
+        }, { isolationLevel: "ReadCommitted" });
 
         // 8. Send updated request to frontend
         return res.status(200).json({
@@ -656,12 +898,41 @@ router.patch("/:id/status", async (req, res) => {
         });
 
     } catch (error) {
-        console.error("Error updating leave request status:", error);
+        if (error.code === "P2034") {
+            return res.status(409).json({
+                status: "error",
+                statusCode: 409,
+                message: "The leave request or balance changed concurrently; refresh and try again",
+                data: null,
+                errors: { code: "LEAVE_REQUEST_STATUS_CONFLICT" },
+                timestamp: new Date().toISOString()
+            });
+        }
 
+        if (error.statusCode && error.statusCode < 500) {
+            return res.status(error.statusCode).json({
+                status: "error",
+                statusCode: error.statusCode,
+                message: error.message,
+                data: null,
+                errors: {
+                    code: error.code,
+                    ...(error.requestedDays !== undefined
+                        ? { requested_days: error.requestedDays }
+                        : {}),
+                    ...(error.availableDays !== undefined
+                        ? { available_days: error.availableDays }
+                        : {})
+                },
+                timestamp: new Date().toISOString()
+            });
+        }
+
+        console.error("Unexpected error updating leave request status:", error);
         return res.status(500).json({
             status: "error",
             statusCode: 500,
-            message: "Failed to update leave request status",
+            message: "Failed to update leave request status due to an unexpected server error",
             data: null,
             errors: {
                 code: "INTERNAL_SERVER_ERROR"

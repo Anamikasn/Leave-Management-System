@@ -9,6 +9,7 @@ import swaggerUi from "swagger-ui-express";
 import swaggerSpec from "./swagger.js";
 import checkAuth from "./middleware/authMiddleware.js";
 import loadEmployee from "./middleware/loadEmployee.js";
+import licenseRoutes from "./routes/licenseRoutes.js";
 // import dotenv from "dotenv";
 
 // dotenv.config();
@@ -30,7 +31,7 @@ app.use("/api/users", checkAuth, loadEmployee, userRoutes);
 app.use("/api/leave-requests", checkAuth, loadEmployee, leaveRoutes);
 app.use("/api/leave-balances", checkAuth, loadEmployee, balanceRoutes);
 app.use("/api/leave-types", checkAuth, loadEmployee, leavetypeRoutes);
-
+app.use("/api/admin-licenses", checkAuth, loadEmployee, licenseRoutes);
 app.use("/docs", swaggerUi.serve, swaggerUi.setup(swaggerSpec));
 
 // // Start server

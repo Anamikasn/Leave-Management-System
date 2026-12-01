@@ -1,5 +1,6 @@
 import express from "express";
 import { prisma } from "../config/prisma.js";
+import { initializeLeaveBalances } from "../utils/leaveBalance.js";
 
 const router = express.Router();
 
@@ -43,7 +44,14 @@ router.get("/me", async (req, res) => {
             });
         }
 
-        const [balances, leaveTypes] = await Promise.all([
+        await prisma.$transaction((tx) =>
+            initializeLeaveBalances(tx, {
+                employeeIds: [req.employee.id],
+                year
+            })
+        );
+
+        const [balances, leaveTypes, pendingRequests] = await Promise.all([
             prisma.leaveBalance.findMany({
                 where: {
                     emp_id: req.employee.id,
@@ -57,13 +65,42 @@ router.get("/me", async (req, res) => {
                 orderBy: {
                     leave_name: "asc"
                 }
+            }),
+            prisma.leaveRequest.findMany({
+                where: {
+                    emp_id: req.employee.id,
+                    status: "PENDING",
+                    start_date: {
+                        gte: new Date(`${year}-01-01T00:00:00.000Z`),
+                        lt: new Date(`${year + 1}-01-01T00:00:00.000Z`)
+                    }
+                },
+                select: {
+                    leave_id: true,
+                    total_days: true
+                }
             })
         ]);
 
-        const balancesWithRemainingDays = balances.map((balance) => ({
-            ...balance,
-            days_remaining: balance.days_total - balance.days_used
-        }));
+        const pendingDaysByLeaveType = new Map();
+        for (const request of pendingRequests) {
+            pendingDaysByLeaveType.set(
+                request.leave_id,
+                (pendingDaysByLeaveType.get(request.leave_id) ?? 0) +
+                    request.total_days
+            );
+        }
+
+        const balancesWithRemainingDays = balances.map((balance) => {
+            const daysPending = pendingDaysByLeaveType.get(balance.leave_id) ?? 0;
+            const daysRemaining = balance.days_total - balance.days_used;
+            return {
+                ...balance,
+                days_pending: daysPending,
+                days_remaining: daysRemaining,
+                days_available: daysRemaining - daysPending
+            };
+        });
 
         return res.status(200).json({
             status: "success",
@@ -170,20 +207,58 @@ router.get("/:id", async (req, res) => {
             });
         }
 
-        const balances = await prisma.leaveBalance.findMany({
-            where: {
-                emp_id: employeeId,
+        await prisma.$transaction((tx) =>
+            initializeLeaveBalances(tx, {
+                employeeIds: [employeeId],
                 year
-            },
-            include: {
-                leavetype: true
-            }
-        });
+            })
+        );
 
-        const balancesWithRemainingDays = balances.map((balance) => ({
-            ...balance,
-            days_remaining: balance.days_total - balance.days_used
-        }));
+        const [balances, pendingRequests] = await Promise.all([
+            prisma.leaveBalance.findMany({
+                where: {
+                    emp_id: employeeId,
+                    year
+                },
+                include: {
+                    leavetype: true
+                }
+            }),
+            prisma.leaveRequest.findMany({
+                where: {
+                    emp_id: employeeId,
+                    status: "PENDING",
+                    start_date: {
+                        gte: new Date(`${year}-01-01T00:00:00.000Z`),
+                        lt: new Date(`${year + 1}-01-01T00:00:00.000Z`)
+                    }
+                },
+                select: {
+                    leave_id: true,
+                    total_days: true
+                }
+            })
+        ]);
+
+        const pendingDaysByLeaveType = new Map();
+        for (const request of pendingRequests) {
+            pendingDaysByLeaveType.set(
+                request.leave_id,
+                (pendingDaysByLeaveType.get(request.leave_id) ?? 0) +
+                    request.total_days
+            );
+        }
+
+        const balancesWithRemainingDays = balances.map((balance) => {
+            const daysRemaining = balance.days_total - balance.days_used;
+            const daysPending = pendingDaysByLeaveType.get(balance.leave_id) ?? 0;
+            return {
+                ...balance,
+                days_pending: daysPending,
+                days_remaining: daysRemaining,
+                days_available: daysRemaining - daysPending
+            };
+        });
 
         return res.status(200).json({
             status: "success",

@@ -12,7 +12,23 @@ const loadEmployee = async (req, res, next) => {
 
         if (!employee) {
             return res.status(404).json({
-                message: "Employee record not found"
+                status: "error",
+                statusCode: 404,
+                message: "Employee record not found",
+                data: null,
+                errors: { code: "EMPLOYEE_NOT_FOUND" },
+                timestamp: new Date().toISOString()
+            });
+        }
+
+        if (!employee.isActive) {
+            return res.status(403).json({
+                status: "error",
+                statusCode: 403,
+                message: "This employee account is inactive",
+                data: null,
+                errors: { code: "EMPLOYEE_INACTIVE" },
+                timestamp: new Date().toISOString()
             });
         }
 

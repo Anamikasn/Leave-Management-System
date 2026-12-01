@@ -13,6 +13,8 @@ datasource db {
 }
 
 enum Role {
+  SUPERADMIN
+  SECONDARY_ADMIN
   ADMIN
   EMPLOYEE
 }
@@ -25,10 +27,15 @@ model Employee{
   email     String   @unique
   department  String?
   role      Role    @default(EMPLOYEE)
+  isActive  Boolean @default(true)
   joiningDate  DateTime?  @db.Date
   leaveRequests LeaveRequest[]
   LeaveBalances LeaveBalance[]
   approvedLeaveRequests LeaveRequest[] @relation("LeaveApprover")
+  adminLicense       AdminLicense?   @relation("AdminLicenseOwner")
+  licensesGranted    AdminLicense[]  @relation("AdminLicenseGrantedBy")
+  licensesRevoked    AdminLicense[]  @relation("AdminLicenseRevokedBy")
+  licenseAuditActions LicenseAudit[] @relation("LicenseAuditActor")
 }
 
 model LeaveType{
@@ -75,4 +82,48 @@ model LeaveBalance{
   employee  Employee @relation(fields:[emp_id],references:[id])
   leavetype LeaveType @relation(fields:[leave_id],references:[id])
   @@unique([emp_id, leave_id, year])
+}
+
+enum LicenseStatus{
+  ACTIVE
+  REVOKED
+}
+
+enum LicenseAction{
+  GRANTED
+  REVOKED
+}
+
+
+model AdminLicense {
+  id          Int           @id @default(autoincrement())
+  employeeId  Int           @unique
+  status      LicenseStatus @default(REVOKED)
+
+  grantedAt   DateTime?
+  grantedById Int?
+
+  revokedAt   DateTime?
+  revokedById Int?
+
+  expiresAt   DateTime?
+  reason      String?
+
+  employee    Employee  @relation("AdminLicenseOwner", fields: [employeeId], references: [id])
+  grantedBy   Employee? @relation("AdminLicenseGrantedBy", fields: [grantedById], references: [id])
+  revokedBy   Employee? @relation("AdminLicenseRevokedBy", fields: [revokedById], references: [id])
+
+  auditLogs   LicenseAudit[]
+}
+
+model LicenseAudit {
+  id        Int           @id @default(autoincrement())
+  licenseId Int
+  actorId   Int
+  action    LicenseAction
+  reason    String?
+  createdAt DateTime      @default(now())
+
+  license   AdminLicense @relation(fields: [licenseId], references: [id])
+  actor     Employee     @relation("LicenseAuditActor", fields: [actorId], references: [id])
 }

@@ -1,5 +1,6 @@
 import express from "express";
 import { prisma } from "../config/prisma.js";
+import { initializeLeaveBalances } from "../utils/leaveBalance.js";
 
 const router = express.Router();
 
@@ -208,13 +209,21 @@ router.post("/", async (req, res) => {
         }
 
         // Create new leave type
-        const newLeaveType = await prisma.leaveType.create({
-            data: {
-                leave_name: leave_name.trim(),
-                description,
-                default_days,
-                is_paid
-            }
+        const newLeaveType = await prisma.$transaction(async (tx) => {
+            const leaveType = await tx.leaveType.create({
+                data: {
+                    leave_name: leave_name.trim(),
+                    description,
+                    default_days,
+                    is_paid
+                }
+            });
+
+            await initializeLeaveBalances(tx, {
+                leaveTypeIds: [leaveType.id]
+            });
+
+            return leaveType;
         });
 
         return res.status(201).json({
@@ -231,6 +240,19 @@ router.post("/", async (req, res) => {
     } catch (error) {
         console.error("Error creating leave type:", error);
 
+        if (error.code === "P2002") {
+            return res.status(409).json({
+                status: "error",
+                statusCode: 409,
+                message: "Leave type already exists",
+                data: null,
+                errors: {
+                    code: "LEAVE_TYPE_ALREADY_EXISTS"
+                },
+                timestamp: new Date().toISOString()
+            });
+        }
+
         return res.status(500).json({
             status: "error",
             statusCode: 500,
@@ -239,6 +261,93 @@ router.post("/", async (req, res) => {
             errors: {
                 code: "LEAVE_TYPE_CREATION_FAILED"
             },
+            timestamp: new Date().toISOString()
+        });
+    }
+});
+
+router.delete("/:id", async (req, res) => {
+    try {
+        if (!["SUPERADMIN", "SECONDARY_ADMIN", "ADMIN"].includes(req.employee?.role?.toUpperCase())) {
+            return res.status(403).json({
+                status: "error",
+                statusCode: 403,
+                message: "Only administrators can delete leave types",
+                data: null,
+                errors: { code: "FORBIDDEN" },
+                timestamp: new Date().toISOString()
+            });
+        }
+
+        const leaveTypeId = Number(req.params.id);
+        if (!Number.isInteger(leaveTypeId) || leaveTypeId <= 0) {
+            return res.status(400).json({
+                status: "error",
+                statusCode: 400,
+                message: "Invalid leave type ID",
+                data: null,
+                errors: { code: "INVALID_LEAVE_TYPE_ID" },
+                timestamp: new Date().toISOString()
+            });
+        }
+
+        const deletedLeaveType = await prisma.$transaction(async (tx) => {
+            const leaveType = await tx.leaveType.findUnique({
+                where: { id: leaveTypeId }
+            });
+            if (!leaveType) return null;
+
+            await tx.leaveRequest.deleteMany({
+                where: { leave_id: leaveTypeId }
+            });
+            await tx.leaveBalance.deleteMany({
+                where: { leave_id: leaveTypeId }
+            });
+
+            return tx.leaveType.delete({
+                where: { id: leaveTypeId }
+            });
+        });
+
+        if (!deletedLeaveType) {
+            return res.status(404).json({
+                status: "error",
+                statusCode: 404,
+                message: "Leave type not found",
+                data: null,
+                errors: { code: "LEAVE_TYPE_NOT_FOUND" },
+                timestamp: new Date().toISOString()
+            });
+        }
+
+        return res.status(200).json({
+            status: "success",
+            statusCode: 200,
+            message: "Leave type and its associated requests and balances were deleted",
+            data: { leaveType: deletedLeaveType },
+            errors: null,
+            timestamp: new Date().toISOString()
+        });
+    } catch (error) {
+        console.error("Error deleting leave type:", error);
+
+        if (error.code === "P2003") {
+            return res.status(409).json({
+                status: "error",
+                statusCode: 409,
+                message: "The leave type could not be deleted because it is still referenced by related records",
+                data: null,
+                errors: { code: "LEAVE_TYPE_IN_USE" },
+                timestamp: new Date().toISOString()
+            });
+        }
+
+        return res.status(500).json({
+            status: "error",
+            statusCode: 500,
+            message: "Failed to delete leave type and its related records",
+            data: null,
+            errors: { code: "LEAVE_TYPE_DELETION_FAILED" },
             timestamp: new Date().toISOString()
         });
     }
