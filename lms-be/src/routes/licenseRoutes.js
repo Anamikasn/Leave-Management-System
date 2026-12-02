@@ -368,4 +368,262 @@ router.post(
     }
 );
 
+
+
+/**
+ * @openapi
+ * /api/admin-licenses:
+ *   get:
+ *     summary: Get all Admin employees and their licence statuses
+ *     tags:
+ *       - Admin Licence Management
+ *     security:
+ *       - bearerAuth: []
+ *     responses:
+ *       200:
+ *         description: Admin employees and licence information
+ *       403:
+ *         description: Only SUPERADMIN and SECONDARY_ADMIN can view licence management
+ *       500:
+ *         description: Failed to retrieve Admin licences
+ */
+
+router.get(
+    "/",
+    requireLicenseManagementAccess,
+    async (req, res) => {
+        try {
+            const employees = await prisma.employee.findMany({
+                where: {
+                    role: "ADMIN"
+                },
+                select: {
+                    id: true,
+                    emp_id: true,
+                    name: true,
+                    email: true,
+                    department: true,
+                    isActive: true,
+                    adminLicense: {
+                        select: {
+                            id: true,
+                            status: true,
+                            grantedAt: true,
+                            grantedById: true,
+                            revokedAt: true,
+                            revokedById: true,
+                            expiresAt: true,
+                            reason: true,
+                            grantedBy: {
+                                select: {
+                                    name: true,
+                                    email: true
+                                }
+                            },
+                            revokedBy: {
+                                select: {
+                                    name: true,
+                                    email: true
+                                }
+                            }
+                        }
+                    }
+                },
+                orderBy: {
+                    name: "asc"
+                }
+            });
+
+            const now = new Date();
+
+            const results = employees.map((employee) => {
+                const license = employee.adminLicense;
+
+                let licenseStatus = "NOT_GRANTED";
+
+                if (license) {
+                    if (license.status === "REVOKED") {
+                        licenseStatus = "REVOKED";
+                    } else if (
+                        license.expiresAt &&
+                        license.expiresAt <= now
+                    ) {
+                        licenseStatus = "EXPIRED";
+                    } else {
+                        licenseStatus = "ACTIVE";
+                    }
+                }
+
+                return {
+                    ...employee,
+                    adminLicense: license,
+                    licenseStatus
+                };
+            });
+
+            return res.status(200).json({
+                status: "success",
+                statusCode: 200,
+                message: "Admin employees and licence statuses retrieved successfully",
+                data: {
+                    employees: results
+                },
+                errors: null,
+                timestamp: new Date().toISOString()
+            });
+
+        } catch (error) {
+            console.error("Error fetching Admin licences:", error);
+
+            return res.status(500).json({
+                status: "error",
+                statusCode: 500,
+                message: "Failed to retrieve Admin licences",
+                data: null,
+                errors: {
+                    code: "LICENSE_LIST_FAILED"
+                },
+                timestamp: new Date().toISOString()
+            });
+        }
+    }
+);
+
+
+
+/**
+ * @openapi
+ * /api/admin-licenses/{id}/history:
+ *   get:
+ *     summary: Get licence audit history for an employee
+ *     tags:
+ *       - Admin Licence Management
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: integer
+ *         description: Employee database ID
+ *     responses:
+ *       200:
+ *         description: Licence audit history retrieved successfully
+ *       400:
+ *         description: Invalid employee ID
+ *       403:
+ *         description: Insufficient permissions
+ *       404:
+ *         description: Employee not found
+ *       500:
+ *         description: Failed to retrieve licence history
+ */
+
+router.get(
+    "/:id/history",
+    requireLicenseManagementAccess,
+    async (req, res) => {
+        try {
+            const id = Number(req.params.id);
+
+            if (!Number.isInteger(id) || id <= 0) {
+                return res.status(400).json({
+                    status: "error",
+                    statusCode: 400,
+                    message: "Invalid employee ID",
+                    data: null,
+                    errors: { code: "INVALID_EMPLOYEE_ID" },
+                    timestamp: new Date().toISOString()
+                });
+            }
+
+            const employee = await prisma.employee.findUnique({
+                where: { id },
+                select: {
+                    id: true,
+                    emp_id: true,
+                    name: true,
+                    email: true,
+                    role: true
+                }
+            });
+
+            if (!employee) {
+                return res.status(404).json({
+                    status: "error",
+                    statusCode: 404,
+                    message: "Employee not found",
+                    data: null,
+                    errors: { code: "EMPLOYEE_NOT_FOUND" },
+                    timestamp: new Date().toISOString()
+                });
+            }
+
+            const license = await prisma.adminLicense.findUnique({
+                where: { employeeId: id },
+                select: { id: true }
+            });
+
+            if (!license) {
+                return res.status(200).json({
+                    status: "success",
+                    statusCode: 200,
+                    message: "No licence history found",
+                    data: {
+                        employee,
+                        history: []
+                    },
+                    errors: null,
+                    timestamp: new Date().toISOString()
+                });
+            }
+
+            const history = await prisma.licenseAudit.findMany({
+                where: {
+                    licenseId: license.id
+                },
+                include: {
+                    actor: {
+                        select: {
+                            id: true,
+                            name: true,
+                            email: true,
+                            role: true
+                        }
+                    }
+                },
+                orderBy: {
+                    createdAt: "desc"
+                }
+            });
+
+            return res.status(200).json({
+                status: "success",
+                statusCode: 200,
+                message: "Licence audit history retrieved successfully",
+                data: {
+                    employee,
+                    history
+                },
+                errors: null,
+                timestamp: new Date().toISOString()
+            });
+
+        } catch (error) {
+            console.error("Error retrieving licence history:", error);
+
+            return res.status(500).json({
+                status: "error",
+                statusCode: 500,
+                message: "Failed to retrieve licence history",
+                data: null,
+                errors: { code: "LICENSE_HISTORY_FAILED" },
+                timestamp: new Date().toISOString()
+            });
+        }
+    }
+);
+
+
 export default router;

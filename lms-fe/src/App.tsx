@@ -118,7 +118,7 @@ setEmployee(profile);
   }
 
   if (employee && ["SUPERADMIN", "SECONDARY_ADMIN", "ADMIN"].includes(employee.role)) {
-    return <AdminDashboard />;
+    return <AdminDashboard role={employee.role} />;
   }
 
   if (employee?.role === "EMPLOYEE") {

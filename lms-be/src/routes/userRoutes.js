@@ -11,9 +11,14 @@ import {
     createPasswordSetupTicket
 } from "../services/auth0ManagementService.js";
 
+// import {
+//     requireAdminAccess,
+//     requireAdminOrPrivilegedAccess
+// } from "../middleware/authorization.js";
+
 import {
-    requireAdminAccess,
-    requireAdminOrPrivilegedAccess
+    requireAdminOrPrivilegedAccess,
+    allowRoles
 } from "../middleware/authorization.js";
 
 const router = express.Router();
@@ -291,7 +296,7 @@ router.get("/", async (req, res) => {
  *                 example: Engineering
  *               role:
  *                 type: string
- *                 enum: [ADMIN, EMPLOYEE]
+ *                 enum: [ADMIN, EMPLOYEE, SECONDARY_ADMIN]
  *                 example: EMPLOYEE
  *               joiningDate:
  *                 type: string
@@ -412,18 +417,330 @@ async function updateEmployeeActiveStatus(req, res, isActive) {
     }
 }
 
+/**
+ * @openapi
+ * /api/users/{id}/role:
+ *   patch:
+ *     summary: Change an employee's role
+ *     description: >
+ *       SUPERADMIN can promote or demote employees across all roles.
+ *       SECONDARY_ADMIN can only promote EMPLOYEE to ADMIN.
+ *       Administrators cannot change their own roles.
+ *     tags:
+ *       - Users
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: integer
+ *         description: Employee database ID
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required:
+ *               - role
+ *             properties:
+ *               role:
+ *                 type: string
+ *                 enum:
+ *                   - EMPLOYEE
+ *                   - ADMIN
+ *                   - SECONDARY_ADMIN
+ *                   - SUPERADMIN
+ *                 example: ADMIN
+ *     responses:
+ *       200:
+ *         description: Employee role updated successfully
+ *       400:
+ *         description: Invalid employee ID, invalid role, or role unchanged
+ *       401:
+ *         description: Unauthorized
+ *       403:
+ *         description: Role change not permitted
+ *       404:
+ *         description: Employee not found
+ *       500:
+ *         description: Failed to update employee role
+ */
+
+// Change an employee's role.
+router.patch(
+    "/:id/role",
+    allowRoles("SUPERADMIN", "SECONDARY_ADMIN"),
+    async (req, res) => {
+        try {
+            const employeeId = Number(req.params.id);
+            const { role: newRole } = req.body;
+
+            const validRoles = [
+                "EMPLOYEE",
+                "ADMIN",
+                "SECONDARY_ADMIN",
+                "SUPERADMIN"
+            ];
+
+            if (!Number.isInteger(employeeId) || employeeId <= 0) {
+                return res.status(400).json({
+                    status: "error",
+                    statusCode: 400,
+                    message: "Invalid employee ID",
+                    data: null,
+                    errors: { code: "INVALID_EMPLOYEE_ID" },
+                    timestamp: new Date().toISOString()
+                });
+            }
+
+            if (!validRoles.includes(newRole)) {
+                return res.status(400).json({
+                    status: "error",
+                    statusCode: 400,
+                    message: "Invalid role",
+                    data: null,
+                    errors: { code: "INVALID_ROLE" },
+                    timestamp: new Date().toISOString()
+                });
+            }
+
+            // Prevent administrators from changing their own role.
+            if (employeeId === req.employee.id) {
+                return res.status(403).json({
+                    status: "error",
+                    statusCode: 403,
+                    message: "You cannot change your own role.",
+                    data: null,
+                    errors: { code: "CANNOT_CHANGE_OWN_ROLE" },
+                    timestamp: new Date().toISOString()
+                });
+            }
+
+            const employee = await prisma.employee.findUnique({
+                where: { id: employeeId }
+            });
+
+            if (!employee) {
+                return res.status(404).json({
+                    status: "error",
+                    statusCode: 404,
+                    message: "Employee not found",
+                    data: null,
+                    errors: { code: "EMPLOYEE_NOT_FOUND" },
+                    timestamp: new Date().toISOString()
+                });
+            }
+
+            // SUPERADMIN can change roles in either direction.
+            if (req.employee.role === "SECONDARY_ADMIN") {
+                // SECONDARY_ADMIN can only promote EMPLOYEE to ADMIN.
+                if (
+                    employee.role !== "EMPLOYEE" ||
+                    newRole !== "ADMIN"
+                ) {
+                    return res.status(403).json({
+                        status: "error",
+                        statusCode: 403,
+                        message: "Secondary Admins can only promote Employees to Admin.",
+                        data: null,
+                        errors: { code: "ROLE_CHANGE_NOT_ALLOWED" },
+                        timestamp: new Date().toISOString()
+                    });
+                }
+            }
+
+            if (employee.role === newRole) {
+                return res.status(400).json({
+                    status: "error",
+                    statusCode: 400,
+                    message: "Employee already has this role.",
+                    data: null,
+                    errors: { code: "ROLE_UNCHANGED" },
+                    timestamp: new Date().toISOString()
+                });
+            }
+
+            const updatedEmployee = await prisma.employee.update({
+                where: { id: employeeId },
+                data: { role: newRole },
+                select: {
+                    id: true,
+                    emp_id: true,
+                    name: true,
+                    email: true,
+                    department: true,
+                    role: true,
+                    isActive: true
+                }
+            });
+
+            return res.status(200).json({
+                status: "success",
+                statusCode: 200,
+                message: "Employee role updated successfully",
+                data: { employee: updatedEmployee },
+                errors: null,
+                timestamp: new Date().toISOString()
+            });
+
+        } catch (error) {
+            console.error("Error updating employee role:", error);
+
+            return res.status(500).json({
+                status: "error",
+                statusCode: 500,
+                message: "Failed to update employee role",
+                data: null,
+                errors: { code: "ROLE_UPDATE_FAILED" },
+                timestamp: new Date().toISOString()
+            });
+        }
+    }
+);
+
+/**
+ * @openapi
+ * /api/users/{id}/deactivate:
+ *   patch:
+ *     summary: Deactivate an employee
+ *     tags:
+ *       - Users
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: integer
+ *         description: Employee database ID
+ *     responses:
+ *       200:
+ *         description: Employee deactivated successfully
+ *       400:
+ *         description: Invalid ID or attempting to deactivate own account
+ *       401:
+ *         description: Unauthorized
+ *       403:
+ *         description: Insufficient permission
+ *       404:
+ *         description: Employee not found
+ *       500:
+ *         description: Failed to deactivate employee
+ */
+
 router.patch(
     "/:id/deactivate",
     requireAdminOrPrivilegedAccess,
     (req, res) => updateEmployeeActiveStatus(req, res, false)
 );
 
+/**
+ * @openapi
+ * /api/users/{id}/activate:
+ *   patch:
+ *     summary: Activate an employee
+ *     tags:
+ *       - Users
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: integer
+ *         description: Employee database ID
+ *     responses:
+ *       200:
+ *         description: Employee activated successfully
+ *       400:
+ *         description: Invalid employee ID
+ *       401:
+ *         description: Unauthorized
+ *       403:
+ *         description: Insufficient permission
+ *       404:
+ *         description: Employee not found
+ *       500:
+ *         description: Failed to activate employee
+ */
+
 router.patch(
     "/:id/activate",
     requireAdminOrPrivilegedAccess,
     (req, res) => updateEmployeeActiveStatus(req, res, true)
 );
-router.post("/", requireAdminAccess, async (req, res) => {
+
+/**
+ * @openapi
+ * /api/users:
+ *   post:
+ *     summary: Create a new employee
+ *     description: >
+ *       SUPERADMIN can create EMPLOYEE, ADMIN, or SECONDARY_ADMIN.
+ *       SECONDARY_ADMIN can create EMPLOYEE or ADMIN.
+ *       ADMIN with an active licence can create EMPLOYEE or ADMIN.
+ *       SUPERADMIN cannot be created directly through this endpoint.
+ *     tags:
+ *       - Users
+ *     security:
+ *       - bearerAuth: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required:
+ *               - emp_id
+ *               - name
+ *               - email
+ *               - role
+ *             properties:
+ *               emp_id:
+ *                 type: string
+ *                 example: EMP005
+ *               name:
+ *                 type: string
+ *                 example: John Doe
+ *               email:
+ *                 type: string
+ *                 format: email
+ *                 example: john@example.com
+ *               department:
+ *                 type: string
+ *                 example: Engineering
+ *               role:
+ *                 type: string
+ *                 enum:
+ *                   - EMPLOYEE
+ *                   - ADMIN
+ *                   - SECONDARY_ADMIN
+ *                 example: EMPLOYEE
+ *               joiningDate:
+ *                 type: string
+ *                 format: date
+ *                 example: "2026-12-01"
+ *     responses:
+ *       201:
+ *         description: Employee and Auth0 account created successfully
+ *       400:
+ *         description: Missing or invalid employee details
+ *       401:
+ *         description: Unauthorized
+ *       403:
+ *         description: Insufficient permission to assign the requested role
+ *       409:
+ *         description: Employee ID or email already exists
+ *       500:
+ *         description: Failed to create employee
+ */
+
+router.post("/", requireAdminOrPrivilegedAccess, async (req, res) => {
     let auth0User = null;
     let employeeCreated = false;
 
@@ -464,15 +781,20 @@ router.post("/", requireAdminAccess, async (req, res) => {
         const normalizedRole = role.trim().toUpperCase();
 
         // Normal employee creation must not create privileged roles.
-        const allowedRoles = ["ADMIN", "EMPLOYEE"];
+        // Role assignment depends on the logged-in administrator.
+        let allowedRoles = ["EMPLOYEE", "ADMIN"];
+
+        if (req.employee.role === "SUPERADMIN") {
+            allowedRoles = ["EMPLOYEE", "ADMIN", "SECONDARY_ADMIN"];
+        }
 
         if (!allowedRoles.includes(normalizedRole)) {
-            return res.status(400).json({
+            return res.status(403).json({
                 status: "error",
-                statusCode: 400,
-                message: "Role must be ADMIN or EMPLOYEE",
+                statusCode: 403,
+                message: "You are not allowed to assign this role.",
                 data: null,
-                errors: { code: "INVALID_ROLE" },
+                errors: { code: "ROLE_ASSIGNMENT_NOT_ALLOWED" },
                 timestamp: new Date().toISOString()
             });
         }

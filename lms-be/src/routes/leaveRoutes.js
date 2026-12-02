@@ -255,11 +255,10 @@ router.post("/me", async (req, res) => {
         const leaveRequest = await prisma.$transaction(async (tx) => {
             const balanceLock = await tx.leaveBalance.updateMany({
                 where: {
-                    emp_id_leave_id_year: {
-                        emp_id: req.employee.id,
-                        leave_id: leaveId,
-                        year
-                    }
+                    emp_id: req.employee.id,
+                    leave_id: leaveId,
+                    year: year
+                    
                 },
                 data: {
                     days_total: { increment: 0 }
