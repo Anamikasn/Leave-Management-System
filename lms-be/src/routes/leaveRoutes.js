@@ -1,6 +1,7 @@
 import express from "express";
 import { prisma } from "../config/prisma.js";
 import { initializeLeaveBalances } from "../utils/leaveBalance.js";
+import { requireAdminOrPrivilegedAccess } from "../middleware/authorization.js";
 
 const router = express.Router();
 
@@ -636,7 +637,7 @@ router.get("/:id", async (req, res) => {
 
 
 
-router.patch("/:id/status", async (req, res) => {
+router.patch("/:id/status",requireAdminOrPrivilegedAccess, async (req, res) => {
     try {
         const id = Number(req.params.id);
         if (!Number.isInteger(id) || id <= 0) {
@@ -652,17 +653,17 @@ router.patch("/:id/status", async (req, res) => {
             });
         }
 
-        const adminRoles = new Set(["SUPERADMIN", "SECONDARY_ADMIN", "ADMIN"]);
-        if (!req.employee || !adminRoles.has(req.employee.role?.toUpperCase())) {
-            return res.status(403).json({
-                status: "error",
-                statusCode: 403,
-                message: "Only administrators can update leave request status",
-                data: null,
-                errors: { code: "FORBIDDEN" },
-                timestamp: new Date().toISOString()
-            });
-        }
+        // const adminRoles = new Set(["SUPERADMIN", "SECONDARY_ADMIN", "ADMIN"]);
+        // if (!req.employee || !adminRoles.has(req.employee.role?.toUpperCase())) {
+        //     return res.status(403).json({
+        //         status: "error",
+        //         statusCode: 403,
+        //         message: "Only administrators can update leave request status",
+        //         data: null,
+        //         errors: { code: "FORBIDDEN" },
+        //         timestamp: new Date().toISOString()
+        //     });
+        // }
 
         const { status: rawStatus, comments: rawComments } = req.body ?? {};
         const status =

@@ -2,6 +2,12 @@ import express from "express";
 import { prisma } from "../config/prisma.js";
 import { initializeLeaveBalances } from "../utils/leaveBalance.js";
 
+import {
+    requireAdminOrPrivilegedAccess,
+    
+} from "../middleware/authorization.js";
+
+
 const router = express.Router();
 
 
@@ -134,21 +140,21 @@ router.get("/", async (req, res) => {
  *         description: Failed to create leave type
  */
 
-router.post("/", async (req, res) => {
+router.post("/",requireAdminOrPrivilegedAccess, async (req, res) => {
     try {
         // Only admins can create leave types
-        if (req.employee.role?.toUpperCase() !== "ADMIN") {
-            return res.status(403).json({
-                status: "error",
-                statusCode: 403,
-                message: "Only admins can create leave types",
-                data: null,
-                errors: {
-                    code: "FORBIDDEN"
-                },
-                timestamp: new Date().toISOString()
-            });
-        }
+        // if (req.employee.role?.toUpperCase() !== "ADMIN") {
+        //     return res.status(403).json({
+        //         status: "error",
+        //         statusCode: 403,
+        //         message: "Only admins can create leave types",
+        //         data: null,
+        //         errors: {
+        //             code: "FORBIDDEN"
+        //         },
+        //         timestamp: new Date().toISOString()
+        //     });
+        // }
 
         // Get details from request body
         const { leave_name, description, default_days, is_paid } = req.body;
@@ -266,18 +272,18 @@ router.post("/", async (req, res) => {
     }
 });
 
-router.delete("/:id", async (req, res) => {
+router.delete("/:id",requireAdminOrPrivilegedAccess, async (req, res) => {
     try {
-        if (!["SUPERADMIN", "SECONDARY_ADMIN", "ADMIN"].includes(req.employee?.role?.toUpperCase())) {
-            return res.status(403).json({
-                status: "error",
-                statusCode: 403,
-                message: "Only administrators can delete leave types",
-                data: null,
-                errors: { code: "FORBIDDEN" },
-                timestamp: new Date().toISOString()
-            });
-        }
+        // if (!["SUPERADMIN", "SECONDARY_ADMIN", "ADMIN"].includes(req.employee?.role?.toUpperCase())) {
+        //     return res.status(403).json({
+        //         status: "error",
+        //         statusCode: 403,
+        //         message: "Only administrators can delete leave types",
+        //         data: null,
+        //         errors: { code: "FORBIDDEN" },
+        //         timestamp: new Date().toISOString()
+        //     });
+        // }
 
         const leaveTypeId = Number(req.params.id);
         if (!Number.isInteger(leaveTypeId) || leaveTypeId <= 0) {

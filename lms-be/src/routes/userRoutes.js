@@ -869,20 +869,31 @@ router.post("/", requireAdminOrPrivilegedAccess, async (req, res) => {
             });
         }
 
-        // Generate a strong temporary password.
-        // The employee will set their own password using the setup link.
+        console.log("Password setup configuration:", {
+    domainLoaded: !!process.env.AUTH0_DOMAIN,
+    clientIdLoaded: !!process.env.AUTH0_CLIENT_ID,
+    connectionLoaded: !!process.env.AUTH0_DB_CONNECTION
+});
+
+        
+        // 1. Generate a strong temporary password.
+        // The employee will set their own password through Auth0.
         const temporaryPassword =
             `${randomBytes(24).toString("base64url")}Aa1!`;
 
-        // 1. Create user in Auth0
+        // 2. Create the user in Auth0.
         auth0User = await createAuth0User({
             name: normalizedName,
             email: normalizedEmail,
             password: temporaryPassword
         });
 
-        // 2. Save employee and initialize balances in one DB transaction
-        const newEmployee = await prisma.$transaction(async (tx) => {
+        // 3. Save employee and initialize leave balances.
+        // Declare newEmployee outside the transaction callback so
+        // it can also be used in the response below.
+        let newEmployee = null;
+
+        newEmployee = await prisma.$transaction(async (tx) => {
             const employee = await tx.employee.create({
                 data: {
                     auth0sub: auth0User.user_id,
@@ -905,32 +916,68 @@ router.post("/", requireAdminOrPrivilegedAccess, async (req, res) => {
             return employee;
         });
 
+        // The employee now exists in the database.
         employeeCreated = true;
 
-        // 3. Generate password setup link
-        // If ticket generation fails, keep the employee account.
-        let passwordSetupUrl = null;
+        // 4. Ask Auth0 to send the password setup email.
+        // If email sending fails, keep the employee account.
+        let passwordSetupEmailSent = false;
 
         try {
-            passwordSetupUrl = await createPasswordSetupTicket(
-                auth0User.user_id
+            const auth0Domain = process.env.AUTH0_DOMAIN
+                ?.replace(/^https?:\/\//, "")
+                .replace(/\/$/, "");
+
+            if (!auth0Domain || !process.env.AUTH0_CLIENT_ID) {
+                throw new Error(
+                    "AUTH0_DOMAIN or AUTH0_CLIENT_ID is missing"
+                );
+            }
+
+            const response = await fetch(
+                `https://${auth0Domain}/dbconnections/change_password`,
+                {
+                    method: "POST",
+                    headers: {
+                        "Content-Type": "application/json"
+                    },
+                    body: JSON.stringify({
+                        client_id: process.env.AUTH0_CLIENT_ID,
+                        email: normalizedEmail,
+                        connection:
+                            process.env.AUTH0_DB_CONNECTION ||
+                            "Username-Password-Authentication"
+                    })
+                }
             );
-        } catch (ticketError) {
+
+            if (!response.ok) {
+                const errorDetails = await response.text();
+
+                throw new Error(
+                    `Auth0 returned ${response.status}: ${errorDetails}`
+                );
+            }
+
+            passwordSetupEmailSent = true;
+
+        } catch (emailError) {
             console.error(
-                "Employee created, but password setup ticket failed:",
-                ticketError.message
+                "Employee created, but password setup email failed:",
+                emailError.message
             );
         }
 
+        // 5. Return the result.
         return res.status(201).json({
             status: "success",
             statusCode: 201,
-            message: passwordSetupUrl
-                ? "Employee and Auth0 account created successfully"
-                : "Employee created, but password setup link could not be generated",
+            message: passwordSetupEmailSent
+                ? "Employee created successfully. Password setup email sent."
+                : "Employee created successfully, but password setup email could not be sent.",
             data: {
                 employee: newEmployee,
-                passwordSetupUrl
+                passwordSetupEmailSent
             },
             errors: null,
             timestamp: new Date().toISOString()
