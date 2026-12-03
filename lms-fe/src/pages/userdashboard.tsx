@@ -32,11 +32,13 @@ type LeaveBalance = {
 
 type LeaveRequest = {
   id: number;
+  leave_id?: number;
   leaveType?: LeaveType;
   start_date: string;
   end_date: string;
   total_days: number;
   status: string;
+  reason: string;
 };
 
 /* ---------- Small shared pieces ---------- */
@@ -175,6 +177,12 @@ export default function UserDashboard() {
   const [showLeaveModal, setShowLeaveModal] = useState(false);
   const [modalError, setModalError] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [editingRequest, setEditingRequest] = useState<LeaveRequest | null>(null);
+  const [openActionsRequestId, setOpenActionsRequestId] = useState<number | null>(null);
+  const [actionFeedback, setActionFeedback] = useState<{
+    type: "success" | "error";
+    message: string;
+  } | null>(null);
   const [leaveTypeId, setLeaveTypeId] = useState("");
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
@@ -374,7 +382,12 @@ export default function UserDashboard() {
           (selectedBalance.days_remaining ??
             selectedBalance.days_total - selectedBalance.days_used) -
             (selectedBalance.days_pending ?? 0)
-      )
+      ) +
+      (editingRequest &&
+      String(editingRequest.leave_id ?? editingRequest.leaveType?.id) === leaveTypeId &&
+      Number(editingRequest.start_date.slice(0, 4)) === applicationYear
+        ? Number(editingRequest.total_days)
+        : 0)
     : null;
   const requestedDays = calculateWorkingDays(startDate, endDate);
   const selectedTypeName = leaveTypes.find((type) => String(type.id) === leaveTypeId)?.leave_name;
@@ -387,7 +400,7 @@ export default function UserDashboard() {
     !applicationBalancesError &&
     !selectedBalance;
 
-  const handleCreateLeaveRequest = async (e: FormEvent<HTMLFormElement>) => {
+  const handleSubmitLeaveRequest = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     setModalError("");
 
@@ -412,26 +425,42 @@ export default function UserDashboard() {
     try {
       setIsSubmitting(true);
 
-      await apiRequest(getAccessToken, "/api/leave-requests/me", {
-        method: "POST",
-        body: JSON.stringify({
-          leave_id: Number(leaveTypeId),
-          start_date: startDate,
-          end_date: endDate,
-          reason: reason.trim(),
-        }),
-      });
+      await apiRequest(
+        getAccessToken,
+        editingRequest
+          ? `/api/leave-requests/${editingRequest.id}/edit`
+          : "/api/leave-requests/me",
+        {
+          method: editingRequest ? "PATCH" : "POST",
+          body: JSON.stringify({
+            leave_id: Number(leaveTypeId),
+            start_date: startDate,
+            end_date: endDate,
+            reason: reason.trim(),
+          }),
+        },
+      );
 
       await loadDashboardData(false);
 
+      if (editingRequest) {
+        setActionFeedback({
+          type: "success",
+          message: "Leave request updated successfully.",
+        });
+      }
       setLeaveTypeId("");
       setStartDate("");
       setEndDate("");
       setReason("");
+      setEditingRequest(null);
       setShowLeaveModal(false);
       setModalError("");
     } catch (err) {
-      console.error("Error creating leave request:", err);
+      console.error(
+        editingRequest ? "Error editing leave request:" : "Error creating leave request:",
+        err,
+      );
       setModalError(
         err instanceof Error
           ? err.message
@@ -487,7 +516,48 @@ export default function UserDashboard() {
 
   const openModal = () => {
     setModalError("");
+    setActionFeedback(null);
+    setEditingRequest(null);
+    setLeaveTypeId("");
+    setStartDate("");
+    setEndDate("");
+    setReason("");
     setShowLeaveModal(true);
+  };
+
+  const openEditModal = (request: LeaveRequest) => {
+    setOpenActionsRequestId(null);
+    setActionFeedback(null);
+    setModalError("");
+    setEditingRequest(request);
+    setLeaveTypeId(String(request.leave_id ?? request.leaveType?.id ?? ""));
+    setStartDate(request.start_date.slice(0, 10));
+    setEndDate(request.end_date.slice(0, 10));
+    setReason(request.reason);
+    setShowLeaveModal(true);
+  };
+
+  const cancelLeaveRequest = async (request: LeaveRequest) => {
+    setOpenActionsRequestId(null);
+    if (!window.confirm("Cancel this leave request?")) return;
+
+    setActionFeedback(null);
+    try {
+      await apiRequest(getAccessToken, `/api/leave-requests/${request.id}/cancel`, {
+        method: "PATCH",
+      });
+      await loadDashboardData(false);
+      setActionFeedback({
+        type: "success",
+        message: "Leave request cancelled successfully.",
+      });
+    } catch (err) {
+      console.error("Error cancelling leave request:", err);
+      setActionFeedback({
+        type: "error",
+        message: err instanceof Error ? err.message : "Failed to cancel leave request.",
+      });
+    }
   };
 
   const todayLabel = new Date().toLocaleDateString("en-GB", {
@@ -732,6 +802,19 @@ export default function UserDashboard() {
                     </p>
                   </div>
 
+                  {actionFeedback && (
+                    <p
+                      role={actionFeedback.type === "error" ? "alert" : "status"}
+                      className={`px-6 py-3 text-sm ${
+                        actionFeedback.type === "error"
+                          ? "bg-rose-50 text-rose-700"
+                          : "bg-emerald-50 text-emerald-700"
+                      }`}
+                    >
+                      {actionFeedback.message}
+                    </p>
+                  )}
+
                   {isLoadingRequests ? (
                     <p className="px-6 py-12 text-sm text-slate-500">Loading leave requests…</p>
                   ) : requestsError ? (
@@ -768,6 +851,7 @@ export default function UserDashboard() {
                             <th className="px-4 py-3 font-medium">To</th>
                             <th className="px-4 py-3 font-medium">Days</th>
                             <th className="px-6 py-3 font-medium">Status</th>
+                            <th className="sticky right-0 bg-slate-50/70 px-4 py-3 text-right font-medium">Actions</th>
                           </tr>
                         </thead>
                         <tbody>
@@ -790,6 +874,53 @@ export default function UserDashboard() {
                               </td>
                               <td className="px-6 py-4">
                                 <StatusBadge status={request.status} />
+                              </td>
+                              <td className="sticky right-0 bg-white px-4 py-4 text-right">
+                                {request.status?.trim().toUpperCase() === "PENDING" && (
+                                  <div className="relative inline-flex">
+                                    <button
+                                      type="button"
+                                      aria-label={`Actions for leave request ${request.id}`}
+                                      title="Request actions"
+                                      aria-expanded={openActionsRequestId === request.id}
+                                      onClick={() =>
+                                        setOpenActionsRequestId(
+                                          openActionsRequestId === request.id ? null : request.id,
+                                        )
+                                      }
+                                      className="rounded-lg p-2 text-slate-500 transition hover:bg-slate-100 hover:text-slate-800 focus:outline-none focus-visible:ring-4 focus-visible:ring-indigo-100"
+                                    >
+                                      <svg
+                                        viewBox="0 0 24 24"
+                                        className="h-5 w-5"
+                                        fill="currentColor"
+                                        aria-hidden="true"
+                                      >
+                                        <circle cx="12" cy="5" r="1.7" />
+                                        <circle cx="12" cy="12" r="1.7" />
+                                        <circle cx="12" cy="19" r="1.7" />
+                                      </svg>
+                                    </button>
+                                    {openActionsRequestId === request.id && (
+                                      <div className="absolute bottom-full right-0 z-20 mb-1 w-44 rounded-lg border border-slate-200 bg-white py-1 text-left shadow-lg">
+                                        <button
+                                          type="button"
+                                          onClick={() => openEditModal(request)}
+                                          className="block w-full px-4 py-2 text-sm text-slate-700 transition hover:bg-slate-50"
+                                        >
+                                          Edit Request
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => void cancelLeaveRequest(request)}
+                                          className="block w-full px-4 py-2 text-sm text-rose-700 transition hover:bg-rose-50"
+                                        >
+                                          Cancel Request
+                                        </button>
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
                               </td>
                             </tr>
                           ))}
@@ -868,7 +999,7 @@ export default function UserDashboard() {
         </div>
       </main>
 
-      {/* Apply for leave modal */}
+      {/* Leave request modal */}
       {showLeaveModal && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-sm"
@@ -881,16 +1012,16 @@ export default function UserDashboard() {
           <div
             role="dialog"
             aria-modal="true"
-            aria-labelledby="create-leave-title"
+            aria-labelledby="leave-modal-title"
             className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl bg-white p-6 text-left shadow-2xl sm:p-8"
           >
             <div className="mb-6 flex items-start justify-between gap-4">
               <div>
                 <h2
-                  id="create-leave-title"
+                  id="leave-modal-title"
                   className="text-xl font-semibold text-slate-900"
                 >
-                  Apply for leave
+                  {editingRequest ? "Edit leave request" : "Apply for leave"}
                 </h2>
                 <p className="mt-1 text-sm text-slate-500">
                   Pick your dates and tell us a little about why.
@@ -906,7 +1037,7 @@ export default function UserDashboard() {
               </button>
             </div>
 
-            <form onSubmit={handleCreateLeaveRequest} className="space-y-5">
+            <form onSubmit={handleSubmitLeaveRequest} className="space-y-5">
               <div>
                 <label
                   htmlFor="leave-type"
@@ -958,7 +1089,7 @@ export default function UserDashboard() {
                     id="leave-start-date"
                     type="date"
                     value={startDate}
-                    min={getTodayDate()}
+                    min={editingRequest ? editingRequest.start_date.slice(0, 10) : getTodayDate()}
                     onChange={(event) => {
                       setStartDate(event.target.value);
                       if (endDate && event.target.value > endDate) {
@@ -1060,7 +1191,13 @@ export default function UserDashboard() {
                   }
                   className="rounded-lg bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-700 focus:outline-none focus-visible:ring-4 focus-visible:ring-indigo-200 disabled:cursor-not-allowed disabled:opacity-50"
                 >
-                  {isSubmitting ? "Submitting…" : "Submit request"}
+                  {isSubmitting
+                    ? editingRequest
+                      ? "Saving…"
+                      : "Submitting…"
+                    : editingRequest
+                      ? "Save changes"
+                      : "Submit request"}
                 </button>
                 <button
                   type="button"

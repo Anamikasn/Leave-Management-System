@@ -5,6 +5,34 @@ import { requireAdminOrPrivilegedAccess } from "../middleware/authorization.js";
 
 const router = express.Router();
 
+function isValidDateString(value) {
+    if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+        return false;
+    }
+
+    const date = new Date(`${value}T00:00:00.000Z`);
+
+    return !Number.isNaN(date.getTime()) &&
+        date.toISOString().slice(0, 10) === value;
+}
+
+function calculateWorkingDays(startDate, endDate) {
+    let totalDays = 0;
+    const currentDate = new Date(startDate);
+
+    while (currentDate <= endDate) {
+        const day = currentDate.getUTCDay();
+
+        if (day !== 0 && day !== 6) {
+            totalDays++;
+        }
+
+        currentDate.setUTCDate(currentDate.getUTCDate() + 1);
+    }
+
+    return totalDays;
+}
+
 /**
  * @openapi
  * /api/leave-requests/me:
@@ -196,19 +224,7 @@ router.post("/me", async (req, res) => {
             });
         }
 
-        // Calculate working days, excluding Saturday and Sunday
-        let totalDays = 0;
-        const currentDate = new Date(startDate);
-
-        while (currentDate <= endDate) {
-            const day = currentDate.getUTCDay();
-
-            if (day !== 0 && day !== 6) {
-                totalDays++;
-            }
-
-            currentDate.setUTCDate(currentDate.getUTCDate() + 1);
-        }
+        const totalDays = calculateWorkingDays(startDate, endDate);
 
         if (totalDays === 0) {
             return res.status(400).json({
@@ -378,6 +394,364 @@ router.post("/me", async (req, res) => {
     }
 });
 
+
+/**
+ * @openapi
+ * /api/leave-requests/{id}/edit:
+ *   patch:
+ *     summary: Edit a pending leave request
+ *     tags:
+ *       - Leave Requests
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: integer
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required:
+ *               - leave_id
+ *               - start_date
+ *               - end_date
+ *               - reason
+ *             properties:
+ *               leave_id:
+ *                 type: integer
+ *               start_date:
+ *                 type: string
+ *                 example: "2026-12-10"
+ *               end_date:
+ *                 type: string
+ *                 example: "2026-12-12"
+ *               reason:
+ *                 type: string
+ *     responses:
+ *       200:
+ *         description: Leave request updated successfully
+ */
+router.patch("/:id/edit", async (req, res) => {
+    try {
+        const requestId = Number(req.params.id);
+        const employeeId = req.employee.id;
+
+        const { leave_id, start_date, end_date, reason } = req.body;
+
+        if (!Number.isInteger(requestId) || requestId <= 0) {
+            return res.status(400).json({
+                status: "error",
+                statusCode: 400,
+                message: "Invalid leave request ID",
+                data: null,
+                errors: null,
+                timestamp: new Date().toISOString()
+            });
+        }
+
+        if (!Number.isInteger(Number(leave_id)) || Number(leave_id) <= 0) {
+            return res.status(400).json({
+                status: "error",
+                statusCode: 400,
+                message: "Valid leave type is required",
+                data: null,
+                errors: null,
+                timestamp: new Date().toISOString()
+            });
+        }
+
+        if (
+            !isValidDateString(start_date) ||
+            !isValidDateString(end_date) ||
+            start_date > end_date
+        ) {
+            return res.status(400).json({
+                status: "error",
+                statusCode: 400,
+                message: "Please provide valid start and end dates",
+                data: null,
+                errors: null,
+                timestamp: new Date().toISOString()
+            });
+        }
+
+        if (typeof reason !== "string" || !reason.trim()) {
+            return res.status(400).json({
+                status: "error",
+                statusCode: 400,
+                message: "Reason is required",
+                data: null,
+                errors: null,
+                timestamp: new Date().toISOString()
+            });
+        }
+
+        const leaveTypeId = Number(leave_id);
+        const parsedStartDate = new Date(`${start_date}T00:00:00.000Z`);
+        const parsedEndDate = new Date(`${end_date}T00:00:00.000Z`);
+        const totalDays = calculateWorkingDays(parsedStartDate, parsedEndDate);
+
+        if (totalDays === 0) {
+            return res.status(400).json({
+                status: "error",
+                statusCode: 400,
+                message: "The selected date range contains no working days",
+                data: null,
+                errors: {
+                    code: "NO_WORKING_DAYS"
+                },
+                timestamp: new Date().toISOString()
+            });
+        }
+
+        const year = Number(start_date.slice(0, 4));
+
+        const updatedRequest = await prisma.$transaction(async (tx) => {
+            const existingRequest = await tx.leaveRequest.findUnique({
+                where: { id: requestId }
+            });
+
+            if (!existingRequest) {
+                throw Object.assign(new Error("Leave request not found"), {
+                    statusCode: 404
+                });
+            }
+
+            if (existingRequest.emp_id !== employeeId) {
+                throw Object.assign(new Error("Leave request not found"), {
+                    statusCode: 404
+                });
+            }
+
+            if (existingRequest.status !== "PENDING") {
+                throw Object.assign(
+                    new Error("Only pending leave requests can be edited"),
+                    { statusCode: 409 }
+                );
+            }
+
+            const leaveType = await tx.leaveType.findUnique({
+                where: { id: leaveTypeId }
+            });
+
+            if (!leaveType) {
+                const error = new Error("Leave type not found");
+                error.statusCode = 404;
+                throw error;
+            }
+
+            // Find the balance for the selected leave type and year.
+            const balanceKey = {
+                emp_id_leave_id_year: {
+                    emp_id: employeeId,
+                    leave_id: leaveTypeId,
+                    year
+                }
+            };
+
+            // Lock/update the balance row before checking pending requests.
+            await tx.leaveBalance.updateMany({
+                where: {
+                    emp_id: employeeId,
+                    leave_id: leaveTypeId,
+                    year
+                },
+                data: {
+                    days_total: { increment: 0 }
+                }
+            });
+
+            const balance = await tx.leaveBalance.findUnique({
+                where: balanceKey
+            });
+
+            if (!balance) {
+                const error = new Error(
+                    "Leave balance not found for the selected leave type and year"
+                );
+                error.statusCode = 400;
+                throw error;
+            }
+
+            const pendingRequests = await tx.leaveRequest.aggregate({
+                where: {
+                    emp_id: employeeId,
+                    leave_id: leaveTypeId,
+                    status: "PENDING",
+                    start_date: {
+                        gte: new Date(`${year}-01-01T00:00:00.000Z`),
+                        lt: new Date(`${year + 1}-01-01T00:00:00.000Z`)
+                    },
+                    id: {
+                        not: requestId
+                    }
+                },
+                _sum: {
+                    total_days: true
+                }
+            });
+
+            const pendingDays = pendingRequests._sum.total_days || 0;
+
+            const remainingDays =
+                balance.days_total -
+                balance.days_used -
+                pendingDays;
+
+            if (totalDays > remainingDays) {
+                const error = new Error(
+                    `Insufficient leave balance. Only ${remainingDays} day(s) available`
+                );
+                error.statusCode = 400;
+                throw error;
+            }
+
+            return await tx.leaveRequest.update({
+                where: { id: requestId },
+                data: {
+                    leave_id: leaveTypeId,
+                    start_date: new Date(`${start_date}T00:00:00.000Z`),
+                    end_date: new Date(`${end_date}T00:00:00.000Z`),
+                    total_days: totalDays,
+                    reason: reason.trim()
+                },
+                include: {
+                    leaveType: true
+                }
+            });
+        });
+
+        return res.status(200).json({
+            status: "success",
+            statusCode: 200,
+            message: "Leave request updated successfully",
+            data: { leaveRequest: updatedRequest },
+            errors: null,
+            timestamp: new Date().toISOString()
+        });
+
+    } catch (error) {
+        console.error("Error editing leave request:", error);
+
+        return res.status(error.statusCode || 500).json({
+            status: "error",
+            statusCode: error.statusCode || 500,
+            message: error.message || "Failed to edit leave request",
+            data: null,
+            errors: null,
+            timestamp: new Date().toISOString()
+        });
+    }
+});
+
+
+/**
+ * @openapi
+ * /api/leave-requests/{id}/cancel:
+ *   patch:
+ *     summary: Cancel a pending leave request
+ *     tags:
+ *       - Leave Requests
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: integer
+ *     responses:
+ *       200:
+ *         description: Leave request cancelled successfully
+ */
+router.patch("/:id/cancel", async (req, res) => {
+    try {
+        const requestId = Number(req.params.id);
+        const employeeId = req.employee.id;
+
+        if (!Number.isInteger(requestId) || requestId <= 0) {
+            return res.status(400).json({
+                status: "error",
+                statusCode: 400,
+                message: "Invalid leave request ID",
+                data: null,
+                errors: null,
+                timestamp: new Date().toISOString()
+            });
+        }
+
+        const result = await prisma.leaveRequest.updateMany({
+            where: {
+                id: requestId,
+                emp_id: employeeId,
+                status: "PENDING"
+            },
+            data: {
+                status: "CANCELLED"
+            }
+        });
+
+        if (result.count === 0) {
+            const existingRequest = await prisma.leaveRequest.findUnique({
+                where: { id: requestId },
+                select: { emp_id: true, status: true }
+            });
+
+            if (!existingRequest || existingRequest.emp_id !== employeeId) {
+                return res.status(404).json({
+                    status: "error",
+                    statusCode: 404,
+                    message: "Leave request not found",
+                    data: null,
+                    errors: null,
+                    timestamp: new Date().toISOString()
+                });
+            }
+
+            return res.status(409).json({
+                status: "error",
+                statusCode: 409,
+                message: "Only pending leave requests can be cancelled",
+                data: null,
+                errors: null,
+                timestamp: new Date().toISOString()
+            });
+        }
+
+        const cancelledRequest = await prisma.leaveRequest.findUnique({
+            where: { id: requestId },
+            include: {
+                leaveType: true
+            }
+        });
+
+        return res.status(200).json({
+            status: "success",
+            statusCode: 200,
+            message: "Leave request cancelled successfully",
+            data: { leaveRequest: cancelledRequest },
+            errors: null,
+            timestamp: new Date().toISOString()
+        });
+
+    } catch (error) {
+        console.error("Error cancelling leave request:", error);
+
+        return res.status(500).json({
+            status: "error",
+            statusCode: 500,
+            message: "Failed to cancel leave request",
+            data: null,
+            errors: null,
+            timestamp: new Date().toISOString()
+        });
+    }
+});
 
 
 /**
